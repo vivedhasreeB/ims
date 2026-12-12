@@ -72,7 +72,11 @@ def _booking_email_sections(req_obj):
 
     alt_slots = req_obj.parsed_alternative_slots
     if alt_slots:
-        for i, slot in enumerate(alt_slots, 1):
+        rows.append({
+            "label": "Slot 1",
+            "value": f"{sl.strftime('%a, %d %b %Y')}, {sl.strftime('%I:%M %p')} to {el.strftime('%I:%M %p')}"
+        })
+        for i, slot in enumerate(alt_slots, 2):
             ssl = timezone.localtime(slot['start'])
             sel = timezone.localtime(slot['end'])
             rows.append({
@@ -1591,22 +1595,26 @@ class ApproveRoomBookingRequestView(LoginRequiredMixin, View):
         approved_by_name = f"{profile.first_name} {profile.last_name}".strip() or str(profile)
         selected_rooms = list(req.rooms.all()) or ([req.room] if req.room else [])
 
-        # Double-check conflicts for all selected rooms before approving
+        # Double-check conflicts for all selected rooms before approving (across primary and alternative slots)
         if selected_rooms:
-            overlapping_bookings = _RB.objects.filter(
-                Q(room__in=selected_rooms) | Q(rooms__in=selected_rooms),
-                start_datetime__lt=req.end_datetime,
-                end_datetime__gt=req.start_datetime,
-            ).exclude(status='cancelled')
-            
-            if overlapping_bookings.exists():
-                messages.error(request, "Cannot approve: one or more of the selected rooms are already booked for this time slot.")
+            from inventory.booking_utils import check_slots_conflict
+            all_req_slots = [(req.start_datetime, req.end_datetime)]
+            for s in req.parsed_alternative_slots:
+                all_req_slots.append((s['start'], s['end']))
+
+            conflict_msg = check_slots_conflict(
+                selected_rooms,
+                all_req_slots,
+                exclude_request_pk=req.pk
+            )
+            if conflict_msg:
+                messages.error(request, f"Cannot approve: {conflict_msg}")
                 next_type = request.POST.get("next_type", "booking_req")
                 return redirect(f"{reverse('central_admin:approval_requests')}?type={next_type}")
  
         try:
             booking = _RB.objects.create(
-                room              = req.room,
+                room              = req.room or (selected_rooms[0] if selected_rooms else None),
                 department        = req.department,
                 faculty_name      = req.faculty_name,
                 faculty_email     = req.faculty_email,
@@ -1617,6 +1625,7 @@ class ApproveRoomBookingRequestView(LoginRequiredMixin, View):
                 requirements_text = req.requirements_text,
                 approved_by_name    = approved_by_name,
                 approved_note       = approval_remark,
+                alternative_slots   = req.alternative_slots,
             )
             if selected_rooms:
                 booking.rooms.set(selected_rooms)
@@ -2756,7 +2765,7 @@ class SubAdminBookVenueView(LoginRequiredMixin, View):
             {'value': 'juice',        'label': 'Juice'},
             {'value': 'sapling',      'label': 'Sapling'},
             {'value': 'tissue',       'label': 'Tissue'},
-            {'value': 'refreshments', 'label': 'Refreshments'},
+            {'value': 'snacks',       'label': 'Snacks'},
             {'value': 'mic',          'label': 'Mic'},
             {'value': 'tray',         'label': 'Tray'},
         ]
@@ -2838,27 +2847,21 @@ class SubAdminBookVenueView(LoginRequiredMixin, View):
                 selected_rooms = list(_Room.objects.filter(id__in=parsed_ids))
 
         # Build refreshments text
-        refreshment_items = request.POST.getlist('refreshments[]')
-        others_text  = request.POST.get('refreshments_others', '').strip()
-        others_text2 = request.POST.get('refreshments_others_2', '').strip()
+        requirement_items = request.POST.getlist('requirements[]') or request.POST.getlist('refreshments[]')
         requirements_text = None
-        if refreshment_items:
-            items_list = [i for i in refreshment_items if i != 'others']
-            if 'others' in refreshment_items:
-                if others_text:
-                    items_list.append(f"Others: {others_text}")
-                if others_text2:
-                    items_list.append(f"Others: {others_text2}")
+        if requirement_items:
+            items_list = [i for i in requirement_items if i != 'others']
             if items_list:
-                requirements_text = "Refreshments requested: " + ", ".join(items_list)
+                requirements_text = "Requirements requested: " + ", ".join(items_list)
 
         # Unique filename for requirements doc
         req_doc = form.cleaned_data.get('requirements_doc')
         if req_doc:
             orig_name = _os.path.basename(req_doc.name)
             name_root, ext = _os.path.splitext(orig_name)
+            name_root = name_root[:45]
             unique_name = f"{name_root}_{_uuid.uuid4().hex[:8]}{ext}"
-            req_doc.name = _os.path.join(_os.path.dirname(req_doc.name), unique_name)
+            req_doc.name = _os.path.join(_os.path.dirname(req_doc.name), unique_name).replace('\\', '/')
 
         admin_name  = f"{profile.first_name} {profile.last_name}".strip() or request.user.email
         admin_email = request.user.email

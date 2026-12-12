@@ -159,7 +159,11 @@ def _booking_email_sections(rooms_or_instance, faculty_name, faculty_email, star
         alt_slots = rooms_or_instance.parsed_alternative_slots
 
     if alt_slots:
-        for i, slot in enumerate(alt_slots, 1):
+        rows.append({
+            "label": "Slot 1",
+            "value": f"{sl.strftime('%a, %d %b %Y')}, {sl.strftime('%I:%M %p')} to {el.strftime('%I:%M %p')}"
+        })
+        for i, slot in enumerate(alt_slots, 2):
             ssl = _tz.localtime(slot['start'])
             sel = _tz.localtime(slot['end'])
             rows.append({
@@ -408,7 +412,7 @@ REFRESHMENT_OPTIONS = [
     {'value': 'juice',        'label': 'Juice'},
     {'value': 'sapling',      'label': 'Sapling'},
     {'value': 'tissue',       'label': 'Tissue'},
-    {'value': 'refreshments', 'label': 'Refreshments'},
+    {'value': 'snacks',       'label': 'Snacks'},
     {'value': 'mic',          'label': 'Mic'},
     {'value': 'tray',         'label': 'Tray'},
 ]
@@ -475,20 +479,12 @@ def room_booking_view(request):
 
             # ── Inline requirements text ─────────────────────────────────────
             req_type = request.POST.get('requirements_type', 'na')
-            # 'text' mode removed — refreshments checklist is stored separately
-            # Store refreshments checklist selections in requirements_text
-            refreshment_items = request.POST.getlist('refreshments[]')
-            others_text = request.POST.get('refreshments_others', '').strip()
-            others_text2 = request.POST.get('refreshments_others_2', '').strip()
-            if refreshment_items:
-                items_list = [i for i in refreshment_items if i != 'others']
-                if 'others' in refreshment_items:
-                    if others_text:
-                        items_list.append(f"Others: {others_text}")
-                    if others_text2:
-                        items_list.append(f"Others: {others_text2}")
+            # Checklist selections are stored in the shared requirements field.
+            requirement_items = request.POST.getlist('requirements[]') or request.POST.getlist('refreshments[]')
+            if requirement_items:
+                items_list = [i for i in requirement_items if i != 'others']
                 if items_list:
-                    booking_req.requirements_text = "Refreshments requested: " + ", ".join(items_list)
+                    booking_req.requirements_text = "Requirements requested: " + ", ".join(items_list)
 
             # Ensure each uploaded document gets a unique storage name
             if booking_req.requirements_doc:
@@ -732,19 +728,12 @@ def admin_room_booking_view(request):
             selected_rooms = form.cleaned_data.get('selected_rooms', [])
 
             # ── Build refreshments text ──────────────────────────────────────
-            refreshment_items = request.POST.getlist('refreshments[]')
-            others_text = request.POST.get('refreshments_others', '').strip()
-            others_text2 = request.POST.get('refreshments_others_2', '').strip()
+            requirement_items = request.POST.getlist('requirements[]') or request.POST.getlist('refreshments[]')
             requirements_text = None
-            if refreshment_items:
-                items_list = [i for i in refreshment_items if i != 'others']
-                if 'others' in refreshment_items:
-                    if others_text:
-                        items_list.append(f"Others: {others_text}")
-                    if others_text2:
-                        items_list.append(f"Others: {others_text2}")
+            if requirement_items:
+                items_list = [i for i in requirement_items if i != 'others']
                 if items_list:
-                    requirements_text = "Refreshments requested: " + ", ".join(items_list)
+                    requirements_text = "Requirements requested: " + ", ".join(items_list)
 
             # ── Handle requirements doc unique name ──────────────────────────
             req_doc = form.cleaned_data.get('requirements_doc')
@@ -1073,11 +1062,17 @@ def get_booking_status(request):
             except Exception:
                 display_status = 'approved'
 
+        alt_slots = req.parsed_alternative_slots
+        from_display = start_local.strftime('%d %b %Y, %H:%M')
+        if alt_slots:
+            from_display += f" (+{len(alt_slots)} extra slots)"
+
         results.append({
             'type':        'Booking Request',
             'room':        format_room_list(req),
-            'from':        start_local.strftime('%d %b %Y, %H:%M'),
+            'from':        from_display,
             'to':          end_local.strftime('%H:%M'),
+            'alt_slots':   [f"{timezone.localtime(s['start']).strftime('%d %b %Y, %H:%M')} – {timezone.localtime(s['end']).strftime('%H:%M')}" for s in alt_slots],
             'purpose':     req.purpose or '—',
             'status':      display_status,
             'review_note': review_note,
